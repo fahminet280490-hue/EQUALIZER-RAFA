@@ -1,0 +1,8 @@
+{
+  "name": "EQ-15 DSP Limiter",
+  "description": "15-Band Graphic Equalizer DSP and Stereo Peak Limiter workstation with dual-architecture Android Kotlin engine analysis and real-time Rafa DSP Audio verification.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
