@@ -181,15 +181,14 @@ export const KotlinBuildSuiteView: React.FC<KotlinBuildSuiteViewProps> = ({
         <section className="border border-[#222B3A] bg-[#11161F] rounded-md p-5">
           <div className="flex items-center gap-2 text-sm font-semibold text-slate-100 mb-3">
             <Terminal className="w-4 h-4 text-cyan-400" />
-            Debug APK Build &amp; GitHub Actions
+            Local Debug APK &amp; Phone Install
           </div>
           <p className="text-xs text-slate-400 leading-relaxed mb-3">
-            Run the <strong className="text-slate-200">Build Android APK</strong> workflow in{' '}
-            <code className="font-mono text-slate-200">.github/workflows/build-apk.yml</code> or assemble locally:
+            Extract the downloaded <code className="font-mono text-slate-200">.zip</code> on your computer (with JDK 17 &amp; Android SDK) and run the local script or Gradle directly:
           </p>
           <div className="bg-[#0A0D12] border border-[#222B3A] rounded p-3 font-mono text-xs text-amber-300 space-y-1.5">
-            <div>./gradlew assembleDebug</div>
-            <div className="text-slate-500">Artifact: app/build/outputs/apk/debug/app-debug.apk</div>
+            <div>./build-local-apk.sh  # or build-local-apk.bat on Windows</div>
+            <div>adb install -r app/build/outputs/apk/debug/app-debug.apk</div>
           </div>
         </section>
       </div>

@@ -628,19 +628,40 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.graphics.Color
 import android.os.Bundle
 import android.os.IBinder
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.ScrollView
+import android.widget.SeekBar
+import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.lifecycleScope
 import com.rafa.eq15dsp.audio.TestAudioGenerator
 import com.rafa.eq15dsp.dsp.BiquadDspEngine
+import com.rafa.eq15dsp.dsp.DynamicsProcessingEngine
 import com.rafa.eq15dsp.service.EqualizerService
+import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
 
     private var eqService: EqualizerService? = null
     private val biquadEngine = BiquadDspEngine(48000.0)
     private lateinit var rafaGenerator: TestAudioGenerator
+    private var isPlaying = false
+
+    private lateinit var outPeakText: TextView
+    private lateinit var limitGrText: TextView
+    private lateinit var outPeakBar: ProgressBar
+    private lateinit var limitGrBar: ProgressBar
+
+    private val bandLabels = arrayOf(
+        "25 Hz", "40 Hz", "63 Hz", "100 Hz", "160 Hz",
+        "250 Hz", "400 Hz", "630 Hz", "1 kHz", "1.6 kHz",
+        "2.5 kHz", "4 kHz", "6.3 kHz", "10 kHz", "16 kHz"
+    )
 
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
@@ -657,23 +678,119 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         rafaGenerator = TestAudioGenerator(biquadEngine) { snapshot ->
-            // Drives OUT PEAK and LIMIT GR real-time meters in UI
-            val outPeak = snapshot.outPeakDb
-            val limitGr = snapshot.limitGrDb
-            // Dispatch to StateFlow / UI meter bar
+            runOnUiThread {
+                val outDb = snapshot.outPeakDb.coerceIn(-60f, 0f)
+                val grDb = snapshot.limitGrDb.coerceIn(0f, 24f)
+                outPeakText.text = String.format("OUT PEAK: %.1f dBFS", snapshot.outPeakDb)
+                limitGrText.text = String.format("LIMIT GR: -%.1f dB", snapshot.limitGrDb)
+                outPeakBar.progress = (((outDb + 60f) / 60f) * 100f).roundToInt()
+                limitGrBar.progress = ((grDb / 24f) * 100f).roundToInt()
+            }
         }
+
+        setContentView(buildUi())
 
         val intent = Intent(this, EqualizerService::class.java)
         startForegroundService(intent)
         bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)
     }
 
-    fun startRafaTestAudio() {
-        rafaGenerator.start(lifecycleScope)
+    private fun buildUi(): ScrollView {
+        val scroll = ScrollView(this).apply {
+            setBackgroundColor(Color.parseColor("#0A0D12"))
+        }
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(40, 48, 40, 64)
+        }
+        scroll.addView(root)
+
+        val title = TextView(this).apply {
+            text = "EQ-15 DSP Limiter"
+            textSize = 22f
+            setTextColor(Color.parseColor("#F1F5F9"))
+        }
+        root.addView(title)
+
+        val playBtn = Button(this).apply {
+            text = "Play Rafa DSP Audio"
+            setOnClickListener {
+                if (isPlaying) {
+                    rafaGenerator.stop()
+                    isPlaying = false
+                    text = "Play Rafa DSP Audio"
+                } else {
+                    rafaGenerator.start(lifecycleScope)
+                    isPlaying = true
+                    text = "Stop Rafa DSP Audio"
+                }
+            }
+        }
+        root.addView(playBtn)
+
+        outPeakText = TextView(this).apply {
+            text = "OUT PEAK: -96.0 dBFS"
+            setTextColor(Color.parseColor("#22D3EE"))
+        }
+        outPeakBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+        }
+        limitGrText = TextView(this).apply {
+            text = "LIMIT GR: 0.0 dB"
+            setTextColor(Color.parseColor("#F59E0B"))
+        }
+        limitGrBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+        }
+        root.addView(outPeakText)
+        root.addView(outPeakBar)
+        root.addView(limitGrText)
+        root.addView(limitGrBar)
+
+        // Pre-Amp (-15 to +15 dB)
+        addGainSlider(root, "Pre-Amp Input Gain", ${state.preAmpDb.toFixed(1)}f) { db ->
+            biquadEngine.setPreAmpDb(db.toDouble())
+            eqService?.dynamicsEngine?.setPreAmpGain(db)
+        }
+
+        // 15 ISO Bands
+        val initBands = floatArrayOf(${formattedGains})
+        for (i in 0 until DynamicsProcessingEngine.BAND_COUNT) {
+            addGainSlider(root, bandLabels[i], initBands[i]) { db ->
+                biquadEngine.setBandGainDb(i, db.toDouble())
+                eqService?.dynamicsEngine?.setBandGain(i, db)
+            }
+        }
+
+        return scroll
     }
 
-    fun stopRafaTestAudio() {
-        rafaGenerator.stop()
+    private fun addGainSlider(
+        parent: LinearLayout,
+        label: String,
+        initialDb: Float,
+        onChanged: (Float) -> Unit
+    ) {
+        val header = TextView(this).apply {
+            text = String.format("%s: %+.1f dB", label, initialDb)
+            setTextColor(Color.parseColor("#CBD5E1"))
+            setPadding(0, 18, 0, 4)
+        }
+        val seek = SeekBar(this).apply {
+            max = 60 // -15.0 to +15.0 in 0.5 dB steps
+            progress = ((initialDb + 15f) * 2f).roundToInt().coerceIn(0, 60)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                    val db = (p / 2f) - 15f
+                    header.text = String.format("%s: %+.1f dB", label, db)
+                    if (fromUser) onChanged(db)
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+        parent.addView(header)
+        parent.addView(seek)
     }
 
     override fun onDestroy() {
@@ -731,6 +848,93 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.4")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 }
+`;
+
+  const rootBuildGradleKts = `plugins {
+    id("com.android.application") version "8.5.2" apply false
+    id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+}
+`;
+
+  const settingsGradleKts = `pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+rootProject.name = "EQ15DspLimiter"
+include(":app")
+`;
+
+  const gradleProperties = `org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+android.useAndroidX=true
+kotlin.code.style=official
+android.nonTransitiveRClass=true
+`;
+
+  const gradleWrapperProperties = `distributionBase=GRADLE_USER_HOME
+distributionPath=wrapper/dists
+distributionUrl=https\\://services.gradle.org/distributions/gradle-8.7-bin.zip
+networkTimeout=10000
+validateDistributionUrl=true
+zipStoreBase=GRADLE_USER_HOME
+zipStorePath=wrapper/dists
+`;
+
+  const proguardRules = `-keep class com.rafa.eq15dsp.dsp.** { *; }
+-keep class com.rafa.eq15dsp.service.** { *; }
+`;
+
+  const buildLocalSh = `#!/usr/bin/env bash
+set -euo pipefail
+
+echo "[1/3] Building Debug APK..."
+if [ -x "./gradlew" ]; then
+  ./gradlew assembleDebug --no-daemon
+else
+  gradle assembleDebug --no-daemon
+fi
+
+APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+echo "[2/3] APK ready at: $APK_PATH"
+
+if command -v adb >/dev/null 2>&1; then
+  echo "[3/3] Installing APK to connected Android device via ADB..."
+  adb install -r "$APK_PATH"
+  echo "Done! App installed on your phone."
+else
+  echo "[3/3] ADB not found. Copy $APK_PATH to your phone and open it to install."
+fi
+`;
+
+  const buildLocalBat = `@echo off
+setlocal
+echo [1/3] Building Debug APK...
+if exist gradlew.bat (
+  call gradlew.bat assembleDebug --no-daemon
+) else (
+  gradle assembleDebug --no-daemon
+)
+if errorlevel 1 exit /b 1
+
+set APK_PATH=app\\build\\outputs\\apk\\debug\\app-debug.apk
+echo [2/3] APK ready at: %APK_PATH%
+
+where adb >nul 2>nul
+if %errorlevel%==0 (
+  echo [3/3] Installing APK to connected Android device via ADB...
+  adb install -r "%APK_PATH%"
+) else (
+  echo [3/3] ADB not found. Copy %APK_PATH% to your phone and tap to install.
+)
 `;
 
   const manifestXml = `<?xml version="1.0" encoding="utf-8"?>
@@ -891,16 +1095,56 @@ jobs:
       name: 'MainActivity.kt',
       path: 'app/src/main/java/com/rafa/eq15dsp/ui/MainActivity.kt',
       language: 'kotlin',
-      summary: 'Activity host binding EqualizerService and driving real-time Rafa DSP Audio metering.',
+      summary: 'Full Android UI controller with 15-band EQ faders, Pre-Amp, Rafa DSP Audio playback, and OUT PEAK / LIMIT GR meters.',
       content: mainActivityKt,
     },
     {
       id: 'gradle',
-      name: 'build.gradle.kts',
+      name: 'app/build.gradle.kts',
       path: 'app/build.gradle.kts',
       language: 'gradle',
-      summary: 'Gradle module configuration targeting minSdk 28 / targetSdk 34 with release bundle optimization.',
+      summary: 'App module Gradle config targeting minSdk 28 / targetSdk 34 with release bundle optimization.',
       content: buildGradleKts,
+    },
+    {
+      id: 'root-gradle',
+      name: 'build.gradle.kts (root)',
+      path: 'build.gradle.kts',
+      language: 'gradle',
+      summary: 'Root Gradle plugin declarations for AGP 8.5.2 and Kotlin 1.9.24.',
+      content: rootBuildGradleKts,
+    },
+    {
+      id: 'settings-gradle',
+      name: 'settings.gradle.kts',
+      path: 'settings.gradle.kts',
+      language: 'gradle',
+      summary: 'Gradle repository & :app module include configuration.',
+      content: settingsGradleKts,
+    },
+    {
+      id: 'gradle-props',
+      name: 'gradle.properties',
+      path: 'gradle.properties',
+      language: 'gradle',
+      summary: 'AndroidX and JVM memory flags for Gradle builds.',
+      content: gradleProperties,
+    },
+    {
+      id: 'gradle-wrapper-props',
+      name: 'gradle-wrapper.properties',
+      path: 'gradle/wrapper/gradle-wrapper.properties',
+      language: 'gradle',
+      summary: 'Gradle 8.7 distribution wrapper settings.',
+      content: gradleWrapperProperties,
+    },
+    {
+      id: 'proguard',
+      name: 'proguard-rules.pro',
+      path: 'app/proguard-rules.pro',
+      language: 'gradle',
+      summary: 'ProGuard keep rules for DSP engines and EqualizerService.',
+      content: proguardRules,
     },
     {
       id: 'manifest',
@@ -909,6 +1153,22 @@ jobs:
       language: 'xml',
       summary: 'Permissions for MODIFY_AUDIO_SETTINGS and mediaPlayback foreground service registration.',
       content: manifestXml,
+    },
+    {
+      id: 'build-sh',
+      name: 'build-local-apk.sh',
+      path: 'build-local-apk.sh',
+      language: 'yaml',
+      summary: 'One-command Linux/macOS script to build app-debug.apk and install via ADB.',
+      content: buildLocalSh,
+    },
+    {
+      id: 'build-bat',
+      name: 'build-local-apk.bat',
+      path: 'build-local-apk.bat',
+      language: 'yaml',
+      summary: 'One-command Windows script to build app-debug.apk and install via ADB.',
+      content: buildLocalBat,
     },
     {
       id: 'workflow',
